@@ -1,0 +1,293 @@
+# .github/workflows/bundle-validate-and-deploy-data-availability.yml
+name: bundle_validate_and_deploy_data_availability
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    branches: [dv, ua, main]
+    paths:
+      - "data_availability_dab/**"
+      - ".github/workflows/bundle-validate-and-deploy-data-availability.yml"
+
+  push:
+    branches: [dv, ua]
+    paths:
+      - "data_availability_dab/**"
+      - ".github/workflows/bundle-validate-and-deploy-data-availability.yml"
+
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment"
+        required: true
+        type: choice
+        options: [dv, ua, pr]
+      confirm_production:
+        description: 'Type "DEPLOY" to confirm production deployment'
+        required: false
+        type: string
+
+jobs:
+  resolve:
+    runs-on:
+      group: build-linux
+    outputs:
+      target: ${{ steps.env.outputs.target }}
+      should_deploy: ${{ steps.env.outputs.should_deploy }}
+      is_prod: ${{ steps.env.outputs.is_prod }}
+    steps:
+      - name: Resolve target + deploy rules
+        id: env
+        shell: bash
+        run: |
+          # workflow_dispatch wins
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "target=${{ inputs.environment }}" >> $GITHUB_OUTPUT
+            if [ "${{ inputs.environment }}" = "pr" ]; then
+              echo "is_prod=true" >> $GITHUB_OUTPUT
+              echo "should_deploy=true" >> $GITHUB_OUTPUT
+            else
+              echo "is_prod=false" >> $GITHUB_OUTPUT
+              echo "should_deploy=true" >> $GITHUB_OUTPUT
+            fi
+            exit 0
+          fi
+
+          # PRs validate only (no deploy)
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="${{ github.base_ref }}"
+            if [ "$BASE" = "dv" ]; then echo "target=dv" >> $GITHUB_OUTPUT; fi
+            if [ "$BASE" = "ua" ]; then echo "target=ua" >> $GITHUB_OUTPUT; fi
+
+            # IMPORTANT: don't attach PR validation to the protected 'pr' environment
+            # Use ua for validation when PR targets main
+            if [ "$BASE" = "main" ]; then echo "target=ua" >> $GITHUB_OUTPUT; fi
+
+            echo "should_deploy=false" >> $GITHUB_OUTPUT
+            echo "is_prod=false" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+
+          # push to dv/ua -> validate + deploy
+          BRANCH="${{ github.ref_name }}"
+          if [ "$BRANCH" = "dv" ] || [ "$BRANCH" = "ua" ]; then
+            echo "target=$BRANCH" >> $GITHUB_OUTPUT
+            echo "should_deploy=true" >> $GITHUB_OUTPUT
+            echo "is_prod=false" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+
+          echo "target=unknown" >> $GITHUB_OUTPUT
+          echo "should_deploy=false" >> $GITHUB_OUTPUT
+          echo "is_prod=false" >> $GITHUB_OUTPUT
+
+      - name: Fail if target is unknown
+        shell: bash
+        run: |
+          if [ "${{ steps.env.outputs.target }}" = "unknown" ]; then
+            echo "::error::Unable to resolve target environment."
+            exit 1
+          fi
+
+  validate:
+    needs: resolve
+    runs-on:
+      group: build-linux
+    environment:
+      name: ${{ needs.resolve.outputs.target }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Databricks CLI
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sudo sh
+          databricks --version
+
+      - name: Fail fast if DBX_PROJ_HOST missing
+        shell: bash
+        run: |
+          if [ -z "${{ vars.DBX_PROJ_HOST }}" ]; then
+            echo "::error::Missing vars.DBX_PROJ_HOST in environment '${{ needs.resolve.outputs.target }}'."
+            exit 1
+          fi
+
+      - name: Azure Login
+        run: |
+          az login --service-principal \
+            --username ${{ vars.SP_DEV_CLIENT_ID }} \
+            --password ${{ secrets.SP_DEV_CLIENT_SECRET }} \
+            --tenant ${{ vars.TENANT_ID }}
+          az account set --subscription ${{ vars.SUBSCRIPTION_ID }}
+
+      - name: Get Databricks PAT (via Azure token)
+        shell: pwsh
+        env:
+          DATABRICKS_URL: ${{ vars.DBX_PROJ_HOST }}
+        run: |
+          $AZURE_TOKEN = (az account get-access-token --resource 2ff814a6-3304-4ab8-85cb-cd0e6f879c1d | ConvertFrom-Json).accessToken
+          $body = '{"lifetime_seconds": 3600, "comment": "GitHub Actions bundle token"}'
+          $headers = @{ Authorization = "Bearer $AZURE_TOKEN" }
+          $response = Invoke-RestMethod -Uri "$env:DATABRICKS_URL/api/2.0/token/create" -Method Post -Headers $headers -Body $body -ContentType "application/json"
+          Write-Output "::add-mask::$($response.token_value)"
+          "DATABRICKS_TOKEN=$($response.token_value)" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Configure Databricks CLI
+        env:
+          DATABRICKS_HOST: ${{ vars.DBX_PROJ_HOST }}
+        run: |
+          cat > ~/.databrickscfg <<EOF
+          [DEFAULT]
+          host = $DATABRICKS_HOST
+          token = $DATABRICKS_TOKEN
+          EOF
+
+      - name: Debug - list bundle files
+        shell: bash
+        run: |
+          cd data_availability_dab
+          echo "*** root ***"; ls -la
+          echo "*** dashboards ***"; ls -la dashboards || true
+          echo "*** resources ***"; ls -la resources || true
+
+      - name: Bundle validate
+        env:
+          DATABRICKS_HOST: ${{ vars.DBX_PROJ_HOST }}
+        run: |
+          cd data_availability_dab
+          echo "Validating bundle for target: ${{ needs.resolve.outputs.target }}"
+          databricks bundle validate --target ${{ needs.resolve.outputs.target }}
+
+      - name: Bundle summary (diagnostic)
+        if: always()
+        env:
+          DATABRICKS_HOST: ${{ vars.DBX_PROJ_HOST }}
+        run: |
+          cd data_availability_dab
+          databricks bundle summary --target ${{ needs.resolve.outputs.target }}
+
+  deploy:
+    needs: [resolve, validate]
+    runs-on:
+      group: build-linux
+    if: ${{ needs.resolve.outputs.should_deploy == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    environment:
+      name: ${{ needs.resolve.outputs.target }}
+
+    steps:
+      - name: Production confirmation gate
+        if: ${{ needs.resolve.outputs.target == 'pr' && github.event_name == 'workflow_dispatch' && inputs.confirm_production != 'DEPLOY' }}
+        run: |
+          echo "::error::Production deployment requires confirmation. Type 'DEPLOY' to proceed."
+          exit 1
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Databricks CLI
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sudo sh
+          databricks --version
+
+      - name: Azure Login
+        run: |
+          az login --service-principal \
+            --username ${{ vars.SP_DEV_CLIENT_ID }} \
+            --password ${{ secrets.SP_DEV_CLIENT_SECRET }} \
+            --tenant ${{ vars.TENANT_ID }}
+          az account set --subscription ${{ vars.SUBSCRIPTION_ID }}
+
+      - name: Get Databricks PAT (via Azure token)
+        shell: pwsh
+        env:
+          DATABRICKS_URL: ${{ vars.DBX_PROJ_HOST }}
+        run: |
+          $AZURE_TOKEN = (az account get-access-token --resource 2ff814a6-3304-4ab8-85cb-cd0e6f879c1d | ConvertFrom-Json).accessToken
+          $body = '{"lifetime_seconds": 3600, "comment": "GitHub Actions bundle deploy token"}'
+          $headers = @{ Authorization = "Bearer $AZURE_TOKEN" }
+          $response = Invoke-RestMethod -Uri "$env:DATABRICKS_URL/api/2.0/token/create" -Method Post -Headers $headers -Body $body -ContentType "application/json"
+          Write-Output "::add-mask::$($response.token_value)"
+          "DATABRICKS_TOKEN=$($response.token_value)" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Configure Databricks CLI
+        env:
+          DATABRICKS_HOST: ${{ vars.DBX_PROJ_HOST }}
+        run: |
+          cat > ~/.databrickscfg <<EOF
+          [DEFAULT]
+          host = $DATABRICKS_HOST
+          token = $DATABRICKS_TOKEN
+          EOF
+
+      - name: Deploy bundle
+        env:
+          DATABRICKS_HOST: ${{ vars.DBX_PROJ_HOST }}
+        run: |
+          cd data_availability_dab
+          echo "Deploying bundle to target: ${{ needs.resolve.outputs.target }}"
+          databricks bundle deploy --target ${{ needs.resolve.outputs.target }} --auto-approve --force
+          
+      - name: Post-deploy - bundle summary (should show deployed URLs)
+        if: always()
+        env:
+          DATABRICKS_HOST: ${{ vars.DBX_PROJ_HOST }}
+        run: |
+          cd data_availability_dab
+          databricks bundle summary --target ${{ needs.resolve.outputs.target }}
+                
+      - name: Post-deploy - prove job exists + print job_id
+        env:
+          DATABRICKS_HOST: ${{ vars.DBX_PROJ_HOST }}
+        run: |
+          set -e
+          TARGET="${{ needs.resolve.outputs.target }}"
+          EXPECTED="gpc_proj_dqo_job_data_availability_${TARGET}"
+          echo "Looking for job: $EXPECTED"
+
+          databricks jobs list --output json > jobs.json
+
+          JOB_ID=$(jq -r --arg NAME "$EXPECTED" '.[] | select(.settings.name==$NAME) | .job_id' jobs.json | head -n 1)
+
+          if [ -z "$JOB_ID" ] || [ "$JOB_ID" = "null" ]; then
+            echo "::error::Job not found with expected name: $EXPECTED"
+            echo "Closest matches:"
+            jq -r '.[] | .settings.name' jobs.json | grep -i "data_availability" || true
+            exit 1
+          fi
+
+          echo "Found job_id: $JOB_ID"
+          echo "Job details:"
+          databricks jobs get --job-id "$JOB_ID" --output json | jq -r '.settings.name, .settings.tasks[0].notebook_task.notebook_path'
+
+      - name: Import notebooks as WORKSPACE notebooks
+        env:
+          DATABRICKS_HOST: ${{ vars.DBX_PROJ_HOST }}
+        shell: bash
+        run: |
+          T="${{ needs.resolve.outputs.target }}"
+          BASE="/Workspace/gpc/dqo/data_availability/$T"
+
+          echo "Ensuring workspace notebook folder exists: $BASE/src/notebooks"
+          databricks workspace mkdirs "$BASE/src/notebooks"
+
+          echo "Importing notebooks as WORKSPACE notebooks..."
+          databricks workspace import-dir \
+            data_availability_dab/src/notebooks \
+            "$BASE/src/notebooks" \
+            --overwrite
+
+          echo "Listing imported notebooks:"
+          databricks workspace list "$BASE/src/notebooks"
+
+      - name: Post-deploy sanity checks
+        env:
+          DATABRICKS_HOST: ${{ vars.DBX_PROJ_HOST }}
+        shell: bash
+        run: |
+          T="${{ needs.resolve.outputs.target }}"
+          databricks workspace list "/Workspace/gpc/dqo/data_availability/$T/src/notebooks" || (echo "Notebooks not found" && exit 1)
+          echo "Notebooks present"
+

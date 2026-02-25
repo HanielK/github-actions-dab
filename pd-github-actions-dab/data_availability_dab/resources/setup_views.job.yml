@@ -1,0 +1,69 @@
+resources:
+  jobs:
+    setup_views:
+      # name: ${bundle.name}-${bundle.target}-views - use to inherit the asset bundle name
+      name: gpc_proj_dqo_job_data_availability_views_${bundle.target}
+
+      run_as:
+        service_principal_name: ${var.run_as_sp_client_id}
+      
+      permissions:
+          - service_principal_name: ${var.deployer_sp_client_id}
+            level: CAN_MANAGE
+          - service_principal_name: ${var.run_as_sp_client_id}
+            level: CAN_MANAGE
+          # - group_name: "ACL-GPC-PDDAI-developers"
+          #   level: CAN_MANAGE
+
+      email_notifications:
+        on_start:
+          - X2HKWAIT@SOUTHERNCO.COM
+        on_success:
+          - X2HKWAIT@SOUTHERNCO.COM
+        on_failure:
+          - X2HKWAIT@SOUTHERNCO.COM
+
+      notification_settings:
+        no_alert_for_canceled_runs: true
+
+      tasks:
+        - task_key: create_views
+          notebook_task:
+            notebook_path: ${workspace.root_path}/src/notebooks/setup/create_views
+            base_parameters:
+              flow_id: "{{job.id}}"
+              flow_name: "{{job.name}}"
+              run_id: "{{run.id}}"
+              task_name: "{{task.name}}"
+              ENV: ${bundle.target}
+              WORKSPACE_ROOT: ${workspace.root_path}
+              reporting_catalog: ${var.reporting_catalog}
+              reporting_schema: ${var.reporting_schema}
+              env_catalog: ${var.env_catalog}
+              env_schema: ${var.env_schema}
+            source: WORKSPACE
+          job_cluster_key: ${var.setup_job_cluster_key}
+
+      job_clusters:
+        - job_cluster_key: ${var.setup_job_cluster_key}
+          new_cluster:
+            cluster_name: ""
+            spark_version: ${var.setup_spark_version}
+            azure_attributes:
+              first_on_demand: ${var.setup_first_on_demand}
+              availability: ${var.setup_availability}
+              spot_bid_max_price: ${var.setup_spot_bid_max_price}
+            node_type_id: ${var.setup_node_type_id}
+            custom_tags:
+              poet_code: ${var.setup_poet_code}
+            spark_env_vars:
+              PYSPARK_PYTHON: /databricks/python3/bin/python3
+            enable_elastic_disk: true
+            data_security_mode: ${var.setup_data_security_mode}
+            runtime_engine: ${var.setup_runtime_engine}
+            autoscale:
+              min_workers: ${var.setup_min_workers}
+              max_workers: ${var.setup_max_workers}
+
+      queue:
+        enabled: true

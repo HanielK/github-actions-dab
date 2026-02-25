@@ -1,0 +1,182 @@
+bundle:
+  name: "gpc_proj_dqo_data_availability_bundle"
+
+# trigger validation Then Deploy (can be performed multiple times)
+sync:
+  include:
+    - src/notebooks/**
+    - dashboards/**
+    - resources/**
+
+include:
+  - resources/*.yml
+  - resources/*/*.yml
+
+variables:
+  deployer_sp_client_id:
+    default: ""
+  run_as_sp_client_id:
+    default: ""
+  env_catalog:
+    default: ""
+  env_schema:
+    default: ""
+  reporting_catalog:
+    default: ""
+  reporting_schema:
+    default: ""
+
+  setup_job_cluster_key:
+    default: ""
+  setup_spark_version:
+    default: ""
+  setup_first_on_demand:
+    default: 1
+  setup_availability:
+    default: "SPOT_WITH_FALLBACK_AZURE"
+  setup_spot_bid_max_price:
+    default: -1
+  setup_node_type_id:
+    default: "Standard_D4ads_v5"
+  setup_poet_code:
+    default: "gp-pddap"
+  setup_data_security_mode:
+    default: "SINGLE_USER"
+  setup_runtime_engine:
+    default: "PHOTON"
+  setup_min_workers:
+    default: 1
+  setup_max_workers:
+    default: 6
+  warehouse_id:
+    default: ""
+
+targets:
+  dv:
+    mode: production
+    default: true
+
+    # Target-level permissions (applies to bundle-managed resources)
+    permissions:
+      # Dbx jobs identity (Deployer service principal / user id)
+      - service_principal_name: ${var.deployer_sp_client_id}
+        level: CAN_MANAGE
+      # Dbx jobs identity (Run service principal / user id)
+      - service_principal_name: ${var.run_as_sp_client_id}
+        level: CAN_MANAGE
+      # Your developers group 
+      - group_name: "ACL-GPC-PDDAI-developers"
+        level: CAN_MANAGE
+
+
+    workspace:
+      host: https://adb-5962400726645792.12.azuredatabricks.net
+      root_path: /Workspace/gpc/dqo/data_availability/${bundle.target}
+
+    variables:
+      # Deployer SP (GitHub Actions) - MUST be the Azure Application/Client ID sc-pddap-dv-svcpri-dev
+      deployer_sp_client_id: "4946ef86-fd9a-4101-9279-3033f9eeca34"
+      # Run-As SP (Job owner) - MUST be the Azure Application/Client ID gp-pddap-dv-dbxsvcpri-etl
+      run_as_sp_client_id: "b8984555-54a2-4d9d-837b-e58518ccda5b"
+      env_catalog: powerdelivery_dv
+      env_schema: gpc_proj_dqo
+      reporting_catalog: powerdelivery_dv
+      reporting_schema: gpc_proj_dqo
+
+      setup_job_cluster_key: gp-pdda-dv-dbx-job-cluster
+      setup_spark_version: 16.4.x-scala2.13
+      setup_first_on_demand: 1
+      setup_availability: SPOT_WITH_FALLBACK_AZURE
+      setup_spot_bid_max_price: -1
+      setup_node_type_id: Standard_D4ads_v5
+      setup_poet_code: "gp-pddap"
+      setup_data_security_mode: SINGLE_USER
+      setup_runtime_engine: PHOTON
+      setup_min_workers: 1
+      setup_max_workers: 4
+      warehouse_id: c6a37be196728066
+
+  ua:
+    mode: production
+
+    # Target-level permissions
+    permissions:
+      # Dbx jobs identity (Deployer service principal / user id)
+      - service_principal_name: ${var.deployer_sp_client_id}
+        level: CAN_MANAGE
+      # Dbx jobs identity (Run service principal / user id)
+      - service_principal_name: ${var.run_as_sp_client_id}
+        level: CAN_MANAGE
+      # Your developers group 
+      - group_name: "ACL-GPC-PDDAI-developers"
+        level: CAN_RUN
+
+    workspace:
+      host: https://adb-8032018193596359.19.azuredatabricks.net
+      root_path: /Workspace/gpc/dqo/data_availability/${bundle.target}
+
+    variables:
+      # Deployer SP (GitHub Actions) - MUST be the Azure Application/Client ID sc-pddap-ua-svcpri-dev
+      deployer_sp_client_id: "aff5c3b2-7bd5-4484-af93-6e75d785f952"
+      # Run-As SP (Job owner) - MUST be the Azure Application/Client ID gp-pddap-ua-dbxsvcpri-etl
+      run_as_sp_client_id: "6489f332-314d-4d33-bc39-7047d60caebf"
+      env_catalog: powerdelivery_ua
+      env_schema: gpc_proj_dqo
+      reporting_catalog: powerdelivery_ua
+      reporting_schema: gpc_proj_dqo
+
+      setup_job_cluster_key: gp-pdda-ua-dbx-job-cluster
+      setup_spark_version: 16.4.x-scala2.13
+      setup_first_on_demand: 1
+      setup_availability: SPOT_WITH_FALLBACK_AZURE
+      setup_spot_bid_max_price: -1
+      setup_node_type_id: Standard_D4ads_v5
+      setup_poet_code: "gp-pddap"
+      setup_data_security_mode: SINGLE_USER
+      setup_runtime_engine: PHOTON
+      setup_min_workers: 1
+      setup_max_workers: 6
+      warehouse_id: 0ef01438e65bf3a0
+
+  pr:
+    mode: production
+
+    # Target-level permissions
+    permissions:
+      # Dbx jobs identity (Deployer service principal / user id)
+      - service_principal_name: ${var.deployer_sp_client_id}
+        level: CAN_MANAGE
+      # Dbx jobs identity (Run service principal / user id)
+      - service_principal_name: ${var.run_as_sp_client_id}
+        level: CAN_MANAGE
+        # Your developers group 
+      - group_name: "ACL-GPC-PDDAI-developers"
+        level: CAN_RUN
+
+
+    workspace:
+      host: https://adb-4064995269158631.11.azuredatabricks.net
+      root_path: /Workspace/gpc/dqo/data_availability/${bundle.target}
+
+    variables:
+      # Deployer SP (GitHub Actions) - MUST be the Azure Application/Client ID sc-pddap-pr-svcpri-dev
+      deployer_sp_client_id: "0312a98a-1dfb-42d1-b762-1034baf76e60"
+      # Run-As SP (Job owner) - MUST be the Azure Application/Client ID gp-pddap-pr-dbxsvcpri-etl
+      run_as_sp_client_id: "eebc1a5b-3858-4836-82ba-5bb5d1acebea"
+      env_catalog: powerdelivery
+      env_schema: gpc_proj_dqo
+      reporting_catalog: powerdelivery
+      reporting_schema: gpc_proj_dqo
+
+      setup_job_cluster_key: gp-pdda-pr-dbx-job-cluster
+      setup_spark_version: 16.4.x-scala2.13
+      setup_first_on_demand: 1
+      setup_availability: SPOT_WITH_FALLBACK_AZURE
+      setup_spot_bid_max_price: -1
+      setup_node_type_id: Standard_D4ads_v5
+      setup_poet_code: "gp-pddap"
+      setup_data_security_mode: SINGLE_USER
+      setup_runtime_engine: PHOTON
+      setup_min_workers: 1
+      setup_max_workers: 6
+      warehouse_id: 4dbe105ad67d5654

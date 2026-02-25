@@ -1,0 +1,53 @@
+resources:
+  jobs:
+    gpc_proj_dqo_data_availability_orchestrator:
+      name: ${bundle.name}_orchestrator_${bundle.target}
+
+      run_as:
+        service_principal_name: ${var.run_as_sp_client_id}
+      
+      # Give orchestrator SP permission to run/manage this orchestrator job
+      permissions:
+        - service_principal_name: ${var.deployer_sp_client_id}
+          level: CAN_MANAGE
+        - service_principal_name: ${var.run_as_sp_client_id}
+          level: CAN_MANAGE
+        # - group_name: "ACL-GPC-PDDAI-developers"
+        #   level: CAN_MANAGE
+
+      email_notifications:
+        on_start:
+          - X2HKWAIT@SOUTHERNCO.COM
+        on_success:
+          - X2HKWAIT@SOUTHERNCO.COM
+          - kwitbeck@southernco.com
+        on_failure:
+          - X2HKWAIT@SOUTHERNCO.COM
+          - kwitbeck@southernco.com
+
+      notification_settings:
+        no_alert_for_canceled_runs: true
+
+      # Schedule ONLY the orchestrator (recommended)
+      schedule:
+        quartz_cron_expression: "24 30 6 * * ?"
+        timezone_id: "America/New_York"
+        pause_status: "UNPAUSED"
+
+      tasks:
+        # 1) Run the log/schema/table load job first
+        - task_key: run_data_availability_job
+          run_job_task:
+            job_id: ${resources.jobs.gpc_proj_dqo_job_data_availability.id}
+          max_retries: 2  # Optional: adjust to 3 if you'd like more retry attempts
+          min_retry_interval_millis: 600000   # 10-minute wait before retry
+
+        # 2) Only after success, run the setup views job
+        - task_key: run_setup_views_job
+          depends_on:
+            - task_key: run_data_availability_job
+          run_job_task:
+            job_id: ${resources.jobs.setup_views.id}
+
+      queue:
+        enabled: true
